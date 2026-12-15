@@ -41,7 +41,50 @@ export interface PlaylistDef {
 
 export type SceneTransition = "smooth" | "sudden";
 export type SceneUnselected = "keep" | "stop";
-export type LayoutMode = "split" | "pads" | "ambient";
+export type LayoutMode = "split" | "pads" | "ambient" | "recorder";
+
+export interface ChannelFx {
+  gain: number;    // 0.0 .. 2.0 (1.0 = unity)
+  pan: number;     // -1.0 .. 1.0 (0 = center)
+  drive: number;   // 0 .. 1 (0 = clean)
+  low: number;     // -12 .. +12 dB
+  mid: number;     // -12 .. +12 dB
+  high: number;    // -12 .. +12 dB
+  delay: number;   // 0 .. 1 wet send (short 180ms slap)
+  reverb: number;  // 0 .. 1 wet send (procedural hall)
+  echo: number;    // 0 .. 1 wet send (420ms feedback echo)
+}
+
+export function defaultChannelFx(): ChannelFx {
+  return {
+    gain: 1,
+    pan: 0,
+    drive: 0,
+    low: 0,
+    mid: 0,
+    high: 0,
+    delay: 0,
+    reverb: 0,
+    echo: 0,
+  };
+}
+
+export interface RecorderPrefs {
+  bedVolume: number;
+  voiceVolume: number;
+  loopBed: boolean;
+  leadInSec: number;
+  tailSec: number;
+  fadeInMs: number;
+  fadeOutMs: number;
+  monitorBed: boolean;
+  voiceClarity: boolean;
+  autoDuck: boolean;
+  duckDb: number;
+  saveSubfolder: string;
+  bedFx: ChannelFx;
+  voiceFx: ChannelFx;
+}
 
 export interface SoundboardData {
   loadouts: Loadout[];
@@ -53,6 +96,7 @@ export interface SoundboardData {
   };
   channelNames: string[];
   channelVolumes: number[];
+  channelFx: ChannelFx[];
   masterVolume: number;
   ambienceVolume: number;
   rootFolder: string;
@@ -66,6 +110,7 @@ export interface SoundboardData {
   activeSubfolder: string; // "" = All
   trackPrefs: Record<string, TrackPref>;
   playlists: PlaylistDef[];
+  recorder: RecorderPrefs;
   migratedFromLegacy: boolean;
 }
 
@@ -118,6 +163,7 @@ export const DEFAULT_DATA: SoundboardData = {
   },
   channelNames: CHANNEL_PALETTE.map((c) => c.name),
   channelVolumes: [0.8, 0.8, 0.8, 0.8],
+  channelFx: [defaultChannelFx(), defaultChannelFx(), defaultChannelFx(), defaultChannelFx()],
   masterVolume: 1,
   ambienceVolume: 1,
   rootFolder: "Soundboard",
@@ -131,6 +177,22 @@ export const DEFAULT_DATA: SoundboardData = {
   activeSubfolder: "",
   trackPrefs: {},
   playlists: [],
+  recorder: {
+    bedVolume: 0.75,
+    voiceVolume: 1.0,
+    loopBed: true,
+    leadInSec: 2,
+    tailSec: 3,
+    fadeInMs: 2000,
+    fadeOutMs: 3000,
+    monitorBed: true,
+    voiceClarity: true,
+    autoDuck: true,
+    duckDb: -9,
+    saveSubfolder: "Narratives",
+    bedFx: defaultChannelFx(),
+    voiceFx: defaultChannelFx(),
+  },
   migratedFromLegacy: false,
 };
 
@@ -144,6 +206,12 @@ export function normalizeData(raw: Partial<SoundboardData> | null | undefined): 
     },
     trackPrefs: { ...(raw?.trackPrefs ?? {}) },
     playlists: Array.isArray(raw?.playlists) ? raw.playlists : [],
+    recorder: {
+      ...DEFAULT_DATA.recorder,
+      ...(raw?.recorder ?? {}),
+      bedFx: { ...defaultChannelFx(), ...(raw?.recorder?.bedFx ?? {}) },
+      voiceFx: { ...defaultChannelFx(), ...(raw?.recorder?.voiceFx ?? {}) },
+    },
     extensions: Array.isArray(raw?.extensions) && raw.extensions.length > 0
       ? raw.extensions
       : [...DEFAULT_DATA.extensions],
@@ -165,6 +233,11 @@ export function normalizeData(raw: Partial<SoundboardData> | null | undefined): 
   }
   if (!Array.isArray(d.channelVolumes) || d.channelVolumes.length !== 4) {
     d.channelVolumes = [0.8, 0.8, 0.8, 0.8];
+  }
+  if (!Array.isArray(d.channelFx) || d.channelFx.length !== 4) {
+    d.channelFx = [defaultChannelFx(), defaultChannelFx(), defaultChannelFx(), defaultChannelFx()];
+  } else {
+    d.channelFx = d.channelFx.map((fx) => ({ ...defaultChannelFx(), ...(fx ?? {}) }));
   }
 
   return d;

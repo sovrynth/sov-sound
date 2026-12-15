@@ -4,15 +4,16 @@ import fs from "fs";
 import path from "path";
 
 const prod = process.argv[2] === "production";
-const outDir = path.resolve("..", "..", "..", ".obsidian", "plugins", "sov-soundboard");
+const vaultPluginsParent = path.resolve("..", "..", "..", ".obsidian", "plugins");
+const vaultPluginDir = path.join(vaultPluginsParent, "sov-soundboard");
 
-fs.mkdirSync(outDir, { recursive: true });
-
-// Copy manifest.json and styles.css to plugin output directory
-const copyStatic = () => {
-  fs.copyFileSync("manifest.json", path.join(outDir, "manifest.json"));
-  if (fs.existsSync("styles.css")) {
-    fs.copyFileSync("styles.css", path.join(outDir, "styles.css"));
+const syncToVault = () => {
+  if (!fs.existsSync(vaultPluginsParent)) return;
+  fs.mkdirSync(vaultPluginDir, { recursive: true });
+  for (const file of ["main.js", "manifest.json", "styles.css"]) {
+    if (fs.existsSync(file)) {
+      fs.copyFileSync(file, path.join(vaultPluginDir, file));
+    }
   }
 };
 
@@ -39,14 +40,12 @@ const context = await esbuild.context({
   logLevel: "info",
   sourcemap: prod ? false : "inline",
   treeShaking: true,
-  outfile: path.join(outDir, "main.js"),
+  outfile: "main.js",
 });
-
-copyStatic();
 
 if (prod) {
   await context.rebuild();
-  copyStatic();
+  syncToVault();
   process.exit(0);
 } else {
   await context.watch();

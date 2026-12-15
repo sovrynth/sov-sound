@@ -25,7 +25,8 @@ export default class SovSoundboardPlugin extends Plugin {
       this.media,
       this.data.channelVolumes,
       this.data.masterVolume,
-      this.data.ambienceVolume
+      this.data.ambienceVolume,
+      this.data.channelFx
     );
 
     this.registerView(VIEW_TYPE_SOUNDBOARD, (leaf) => new SovSoundboardView(leaf, this));

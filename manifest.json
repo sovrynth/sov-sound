@@ -1,7 +1,7 @@
 {
   "id": "sov-soundboard",
   "name": "Sovrynth Soundboard",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "minAppVersion": "1.7.2",
   "description": "Unified TTRPG soundboard: 4-channel Web Audio pad mixer with loadouts, scene switching, and live meters, plus folder-based ambient playback, per-track fades, playlists, and note triggers.",
   "author": "Sovrynth",

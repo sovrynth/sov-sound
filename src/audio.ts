@@ -1,6 +1,6 @@
 import { Notice } from "obsidian";
 import { MediaLibrary } from "./media";
-import { PadRef, PlaylistDef, SceneTransition, SceneUnselected, TrackPref, clamp } from "./types";
+import { ChannelFx, PadRef, PlaylistDef, SceneTransition, SceneUnselected, TrackPref, clamp, defaultChannelFx } from "./types";
 
 interface BedVoice {
   ref: PadRef;
@@ -13,10 +13,21 @@ interface BedVoice {
 }
 
 interface MixerChannel {
+  input: GainNode;
+  preGain: GainNode;
+  drive: WaveShaperNode;
+  lowEq: BiquadFilterNode;
+  midEq: BiquadFilterNode;
+  highEq: BiquadFilterNode;
+  panner: StereoPannerNode;
   gain: GainNode;
+  delaySend: GainNode;
+  reverbSend: GainNode;
+  echoSend: GainNode;
   analyser: AnalyserNode;
   userVolume: number;
   isMuted: boolean;
+  fx: ChannelFx;
   voices: BedVoice[];
 }
 
@@ -65,7 +76,13 @@ export class UnifiedAudioEngine {
 
   public onStateChange: (() => void) | null = null;
 
-  constructor(private media: MediaLibrary, initialChannelVolumes?: number[], masterVol = 1, ambienceVol = 1) {
+  constructor(
+    private media: MediaLibrary,
+    initialChannelVolumes?: number[],
+    masterVol = 1,
+    ambienceVol = 1,
+    initialChannelFx?: ChannelFx[]
+  ) {
     const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     this.ctx = new AudioCtx();
 
@@ -79,25 +96,208 @@ export class UnifiedAudioEngine {
     this.ambienceMasterGain.gain.value = this.ambienceVolume;
     this.ambienceMasterGain.connect(this.masterGain);
 
+    // Shared Delay bus (180ms crisp slap)
+    const delayBus = this.ctx.createDelay(1.0);
+    delayBus.delayTime.value = 0.18;
+    const delayTone = this.ctx.createBiquadFilter();
+    delayTone.type = "lowpass";
+    delayTone.frequency.value = 4500;
+    delayBus.connect(delayTone);
+    delayTone.connect(this.masterGain);
+
+    // Shared Echo bus (420ms repeating feedback)
+    const echoBus = this.ctx.createDelay(2.0);
+    echoBus.delayTime.value = 0.42;
+    const echoFb = this.ctx.createGain();
+    echoFb.gain.value = 0.45;
+    const echoTone = this.ctx.createBiquadFilter();
+    echoTone.type = "lowpass";
+    echoTone.frequency.value = 3000;
+    echoBus.connect(echoTone);
+    echoTone.connect(echoFb);
+    echoFb.connect(echoBus);
+    echoTone.connect(this.masterGain);
+
+    // Shared Reverb bus (procedural 2.2s stereo hall IR)
+    const reverbBus = this.ctx.createConvolver();
+    reverbBus.buffer = this.createReverbImpulse(2.2, 2.4);
+    const reverbOut = this.ctx.createGain();
+    reverbOut.gain.value = 0.85;
+    reverbBus.connect(reverbOut);
+    reverbOut.connect(this.masterGain);
+
     for (let i = 0; i < 4; i++) {
       const vol = clamp(initialChannelVolumes?.[i] ?? 0.8, 0, 1);
+      const fx: ChannelFx = { ...defaultChannelFx(), ...(initialChannelFx?.[i] ?? {}) };
+
+      const input = this.ctx.createGain();
+      const preGain = this.ctx.createGain();
+      preGain.gain.value = clamp(fx.gain, 0, 2);
+
+      const drive = this.ctx.createWaveShaper();
+      drive.oversample = "2x";
+      drive.curve = this.makeDriveCurve(fx.drive);
+
+      const lowEq = this.ctx.createBiquadFilter();
+      lowEq.type = "lowshelf";
+      lowEq.frequency.value = 250;
+      lowEq.gain.value = clamp(fx.low, -12, 12);
+
+      const midEq = this.ctx.createBiquadFilter();
+      midEq.type = "peaking";
+      midEq.frequency.value = 1000;
+      midEq.Q.value = 1.0;
+      midEq.gain.value = clamp(fx.mid, -12, 12);
+
+      const highEq = this.ctx.createBiquadFilter();
+      highEq.type = "highshelf";
+      highEq.frequency.value = 4000;
+      highEq.gain.value = clamp(fx.high, -12, 12);
+
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = clamp(fx.pan, -1, 1);
+
       const gain = this.ctx.createGain();
       gain.gain.value = vol;
-      gain.connect(this.masterGain);
+
+      const delaySend = this.ctx.createGain();
+      delaySend.gain.value = clamp(fx.delay, 0, 1);
+
+      const reverbSend = this.ctx.createGain();
+      reverbSend.gain.value = clamp(fx.reverb, 0, 1);
+
+      const echoSend = this.ctx.createGain();
+      echoSend.gain.value = clamp(fx.echo, 0, 1);
 
       const analyser = this.ctx.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.6;
+
+      input.connect(preGain);
+      preGain.connect(drive);
+      drive.connect(lowEq);
+      lowEq.connect(midEq);
+      midEq.connect(highEq);
+      highEq.connect(panner);
+      panner.connect(gain);
+
+      gain.connect(this.masterGain);
       gain.connect(analyser);
+      gain.connect(delaySend);
+      delaySend.connect(delayBus);
+      gain.connect(reverbSend);
+      reverbSend.connect(reverbBus);
+      gain.connect(echoSend);
+      echoSend.connect(echoBus);
 
       this.channels.push({
+        input,
+        preGain,
+        drive,
+        lowEq,
+        midEq,
+        highEq,
+        panner,
         gain,
+        delaySend,
+        reverbSend,
+        echoSend,
         analyser,
         userVolume: vol,
         isMuted: false,
+        fx,
         voices: [],
       });
     }
+  }
+
+  private makeDriveCurve(amount: number): Float32Array<ArrayBuffer> {
+    const k = clamp(amount, 0, 1) * 80;
+    const n = 256;
+    const curve = new Float32Array(new ArrayBuffer(n * 4));
+    if (k <= 0.01) {
+      for (let i = 0; i < n; i++) {
+        curve[i] = (i * 2) / (n - 1) - 1;
+      }
+      return curve;
+    }
+    const deg = Math.PI / 180;
+    for (let i = 0; i < n; i++) {
+      const x = (i * 2) / (n - 1) - 1;
+      curve[i] = ((3 + k) * x * 20 * deg) / (Math.PI + k * Math.abs(x));
+    }
+    return curve;
+  }
+
+  private createReverbImpulse(durationSec: number, decay: number): AudioBuffer {
+    const rate = this.ctx.sampleRate;
+    const length = Math.floor(rate * durationSec);
+    const impulse = this.ctx.createBuffer(2, length, rate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = impulse.getChannelData(ch);
+      for (let i = 0; i < length; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, decay);
+      }
+    }
+    return impulse;
+  }
+
+  getChannelFx(channel: number): ChannelFx {
+    return this.channels[channel]?.fx ?? defaultChannelFx();
+  }
+
+  setChannelFx(channel: number, patch: Partial<ChannelFx>): void {
+    const ch = this.channels[channel];
+    if (!ch) return;
+    ch.fx = { ...ch.fx, ...patch };
+    const t = this.ctx.currentTime;
+    if (patch.gain !== undefined) {
+      ch.preGain.gain.setTargetAtTime(clamp(ch.fx.gain, 0, 2), t, GAIN_TC);
+    }
+    if (patch.pan !== undefined) {
+      ch.panner.pan.setTargetAtTime(clamp(ch.fx.pan, -1, 1), t, GAIN_TC);
+    }
+    if (patch.drive !== undefined) {
+      ch.drive.curve = this.makeDriveCurve(ch.fx.drive);
+    }
+    if (patch.low !== undefined) {
+      ch.lowEq.gain.setTargetAtTime(clamp(ch.fx.low, -12, 12), t, GAIN_TC);
+    }
+    if (patch.mid !== undefined) {
+      ch.midEq.gain.setTargetAtTime(clamp(ch.fx.mid, -12, 12), t, GAIN_TC);
+    }
+    if (patch.high !== undefined) {
+      ch.highEq.gain.setTargetAtTime(clamp(ch.fx.high, -12, 12), t, GAIN_TC);
+    }
+    if (patch.delay !== undefined) {
+      ch.delaySend.gain.setTargetAtTime(clamp(ch.fx.delay, 0, 1), t, GAIN_TC);
+    }
+    if (patch.reverb !== undefined) {
+      ch.reverbSend.gain.setTargetAtTime(clamp(ch.fx.reverb, 0, 1), t, GAIN_TC);
+    }
+    if (patch.echo !== undefined) {
+      ch.echoSend.gain.setTargetAtTime(clamp(ch.fx.echo, 0, 1), t, GAIN_TC);
+    }
+  }
+
+  resetChannelFx(channel: number): void {
+    this.setChannelFx(channel, defaultChannelFx());
+  }
+
+  hasActiveFx(channel: number): boolean {
+    const fx = this.channels[channel]?.fx;
+    if (!fx) return false;
+    return (
+      Math.abs(fx.gain - 1) > 0.02 ||
+      Math.abs(fx.pan) > 0.02 ||
+      fx.drive > 0.01 ||
+      Math.abs(fx.low) > 0.2 ||
+      Math.abs(fx.mid) > 0.2 ||
+      Math.abs(fx.high) > 0.2 ||
+      fx.delay > 0.01 ||
+      fx.reverb > 0.01 ||
+      fx.echo > 0.01
+    );
   }
 
   async ensureRunning(): Promise<void> {
@@ -211,7 +411,7 @@ export class UnifiedAudioEngine {
     const ch = this.channels[channel];
     if (!ch) return;
     this.teardownVoices(ch);
-    const voice = await this.createBedVoice(ref, ch.gain);
+    const voice = await this.createBedVoice(ref, ch.input);
     if (!voice) return;
     voice.gain.gain.value = 1;
     ch.voices.push(voice);
@@ -333,7 +533,7 @@ export class UnifiedAudioEngine {
     }
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
-    src.connect(ch.gain);
+    src.connect(ch.input);
     this.quickSources.add(src);
     src.addEventListener("ended", () => {
       this.quickSources.delete(src);
@@ -373,7 +573,7 @@ export class UnifiedAudioEngine {
       if (!ch) continue;
       const incoming = staged.get(i);
       if (incoming) {
-        const nextVoice = await this.createBedVoice(incoming, ch.gain);
+        const nextVoice = await this.createBedVoice(incoming, ch.input);
         if (!nextVoice) continue;
         nextVoice.gain.gain.value = fadeSec > 0 ? 1e-4 : 1;
         ch.voices.push(nextVoice);

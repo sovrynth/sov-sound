@@ -1,6 +1,7 @@
 import { ItemView, Menu, Notice, Platform, WorkspaceLeaf, setIcon } from "obsidian";
 import { renderVerticalFader } from "./fader";
 import { MeterLoop } from "./meters";
+import { RecorderView } from "./recorderView";
 import {
   AudioPickerModal,
   HelpModal,
@@ -10,7 +11,7 @@ import {
   SceneSettingsModal,
 } from "./modals";
 import type SovSoundboardPlugin from "./main";
-import { CHANNEL_PALETTE, LayoutMode, PadRef, TrackPref, createLoadout } from "./types";
+import { CHANNEL_PALETTE, ChannelFx, LayoutMode, PadRef, TrackPref, createLoadout } from "./types";
 
 export const VIEW_TYPE_SOUNDBOARD = "sov-soundboard-view";
 
@@ -18,15 +19,18 @@ export class SovSoundboardView extends ItemView {
   private meters: MeterLoop;
   private selectedChannel = 0;
   private prepareMode = false;
+  private showFxRack = false;
   private flipPads = false;
   private staged = new Map<number, PadRef>();
   private searchQuery = "";
   private renderScheduled = false;
   private padNameObserver: ResizeObserver | null = null;
+  private recorderView: RecorderView;
 
   constructor(leaf: WorkspaceLeaf, private plugin: SovSoundboardPlugin) {
     super(leaf);
     this.meters = new MeterLoop(plugin.engine, this.containerEl.ownerDocument.defaultView ?? window);
+    this.recorderView = new RecorderView(this.app, plugin, () => this.scheduleRender());
   }
 
   getViewType(): string {
@@ -53,6 +57,7 @@ export class SovSoundboardView extends ItemView {
   async onClose(): Promise<void> {
     this.meters.stop();
     this.meters.bind([]);
+    this.recorderView.dispose();
     this.padNameObserver?.disconnect();
     this.padNameObserver = null;
     if (this.plugin.engine.onStateChange) {
@@ -106,14 +111,19 @@ export class SovSoundboardView extends ItemView {
     const mode = this.plugin.data.layoutMode;
     const workspace = root.createDiv({ cls: `sovsb-workspace is-${mode}` });
 
-    if (mode === "split" || mode === "pads") {
-      const left = workspace.createDiv({ cls: "sovsb-pane sovsb-pane-pads" });
-      this.renderPadConsole(left);
-    }
+    if (mode === "recorder") {
+      const recPane = workspace.createDiv({ cls: "sovsb-pane sovsb-pane-recorder" });
+      this.recorderView.render(recPane);
+    } else {
+      if (mode === "split" || mode === "pads") {
+        const left = workspace.createDiv({ cls: "sovsb-pane sovsb-pane-pads" });
+        this.renderPadConsole(left);
+      }
 
-    if (mode === "split" || mode === "ambient") {
-      const right = workspace.createDiv({ cls: "sovsb-pane sovsb-pane-ambient" });
-      this.renderAmbientBrowser(right);
+      if (mode === "split" || mode === "ambient") {
+        const right = workspace.createDiv({ cls: "sovsb-pane sovsb-pane-ambient" });
+        this.renderAmbientBrowser(right);
+      }
     }
 
     if (wasSearchFocused) {
@@ -134,6 +144,7 @@ export class SovSoundboardView extends ItemView {
       ["split", "Split", "columns-2"],
       ["pads", "Pads & Mixer", "grid-3x3"],
       ["ambient", "Ambient", "music"],
+      ["recorder", "Recorder", "mic"],
     ];
     for (const [m, label, icon] of modes) {
       const btn = seg.createEl("button", { cls: "sovsb-layout-btn" });
@@ -354,6 +365,11 @@ export class SovSoundboardView extends ItemView {
 
     // Mixer
     this.renderMixer(parent);
+
+    // Collapsible Channel FX Rack
+    if (this.showFxRack) {
+      this.renderFxRack(parent);
+    }
   }
 
   private observePadNames(grid: HTMLElement, els: HTMLElement[]): void {
@@ -465,6 +481,11 @@ export class SovSoundboardView extends ItemView {
       ).open();
     });
 
+    this.railBtn(side, "audio-waveform", "Channel FX", () => {
+      this.showFxRack = !this.showFxRack;
+      this.render();
+    }).toggleClass("is-active", this.showFxRack);
+
     // 4 Channel Strips
     const strips = mixer.createDiv({ cls: "sovsb-strips" });
     for (let ch = 0; ch < 4; ch++) {
@@ -500,6 +521,15 @@ export class SovSoundboardView extends ItemView {
     const title = header.createDiv({ cls: "sovsb-strip-title" });
     const chName = this.plugin.data.channelNames?.[ch] ?? pal.name;
     title.createSpan({ cls: "sovsb-strip-name", text: chName });
+    if (this.plugin.engine.hasActiveFx(ch)) {
+      const fxTag = title.createSpan({ cls: "sovsb-strip-fx-tag", text: "FX" });
+      fxTag.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.selectedChannel = ch;
+        this.showFxRack = true;
+        this.render();
+      });
+    }
 
     const bed = isBed ? this.plugin.engine.getBed(ch) : null;
     header.createDiv({
@@ -561,6 +591,90 @@ export class SovSoundboardView extends ItemView {
     this.staged.clear();
     this.prepareMode = false;
     this.render();
+  }
+
+  private renderFxRack(parent: HTMLElement): void {
+    const ch = this.selectedChannel;
+    const pal = CHANNEL_PALETTE[ch];
+    const chName = this.plugin.data.channelNames?.[ch] ?? pal.name;
+    const fx = this.plugin.engine.getChannelFx(ch);
+
+    const rack = parent.createDiv({ cls: "sovsb-fx-rack" });
+    rack.style.setProperty("--ch-accent", pal.accent);
+
+    const hdr = rack.createDiv({ cls: "sovsb-fx-hdr" });
+    const titleWrap = hdr.createDiv({ cls: "sovsb-fx-title" });
+    titleWrap.createSpan({ cls: "sovsb-fx-dot" });
+    titleWrap.createSpan({ text: `${chName} — FX` });
+
+    const resetBtn = hdr.createEl("button", { cls: "sovsb-mini-btn", text: "Reset FX" });
+    resetBtn.addEventListener("click", () => {
+      this.plugin.engine.resetChannelFx(ch);
+      this.plugin.data.channelFx[ch] = { ...this.plugin.engine.getChannelFx(ch) };
+      void this.plugin.persist();
+      this.render();
+    });
+
+    const grid = rack.createDiv({ cls: "sovsb-fx-grid" });
+
+    const addParam = (
+      key: keyof ChannelFx,
+      label: string,
+      min: number,
+      max: number,
+      step: number,
+      defVal: number,
+      fmt: (v: number) => string
+    ) => {
+      const cell = grid.createDiv({ cls: "sovsb-fx-cell" });
+      const top = cell.createDiv({ cls: "sovsb-fx-cell-top" });
+      top.createSpan({ cls: "sovsb-fx-lbl", text: label });
+      const valEl = top.createSpan({ cls: "sovsb-fx-val", text: fmt(fx[key]) });
+
+      const slider = cell.createEl("input", {
+        cls: "sovsb-fx-slider",
+        attr: {
+          type: "range",
+          min: String(min),
+          max: String(max),
+          step: String(step),
+          value: String(fx[key]),
+          title: `${label} (double-click to reset)`,
+        },
+      });
+
+      slider.addEventListener("input", () => {
+        const v = Number(slider.value);
+        valEl.setText(fmt(v));
+        this.plugin.engine.setChannelFx(ch, { [key]: v });
+        this.plugin.data.channelFx[ch] = { ...this.plugin.engine.getChannelFx(ch) };
+      });
+      slider.addEventListener("change", () => {
+        void this.plugin.persist();
+      });
+      slider.addEventListener("dblclick", () => {
+        slider.value = String(defVal);
+        valEl.setText(fmt(defVal));
+        this.plugin.engine.setChannelFx(ch, { [key]: defVal });
+        this.plugin.data.channelFx[ch] = { ...this.plugin.engine.getChannelFx(ch) };
+        void this.plugin.persist();
+        this.render();
+      });
+    };
+
+    addParam("gain", "Gain", 0, 2, 0.02, 1, (v) => `${Math.round(v * 100)}%`);
+    addParam("pan", "Pan", -1, 1, 0.05, 0, (v) =>
+      Math.abs(v) < 0.04 ? "C" : v < 0 ? `L${Math.round(-v * 100)}` : `R${Math.round(v * 100)}`
+    );
+    addParam("drive", "Drive", 0, 1, 0.02, 0, (v) => `${Math.round(v * 100)}%`);
+
+    addParam("low", "Low", -12, 12, 0.5, 0, (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}dB`);
+    addParam("mid", "Mid", -12, 12, 0.5, 0, (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}dB`);
+    addParam("high", "High", -12, 12, 0.5, 0, (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}dB`);
+
+    addParam("delay", "Delay", 0, 1, 0.02, 0, (v) => `${Math.round(v * 100)}%`);
+    addParam("reverb", "Reverb", 0, 1, 0.02, 0, (v) => `${Math.round(v * 100)}%`);
+    addParam("echo", "Echo", 0, 1, 0.02, 0, (v) => `${Math.round(v * 100)}%`);
   }
 
   // =========================================================================
