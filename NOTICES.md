@@ -21,8 +21,7 @@ This plugin combines the work of two Obsidian plugins:
 
 The MIT License requires its copyright notice and permission notice to be kept with any copy:
 
-> [The copyright line from TTRPG Tools - Soundboard's own LICENSE file goes here. It is not in the
-> installed plugin folder; copy it from the plugin's repository, e.g. "Copyright (c) <year> Jareika".]
+Copyright (c) 2025 Jareika
 >
 > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
 > associated documentation files (the "Software"), to deal in the Software without restriction,
