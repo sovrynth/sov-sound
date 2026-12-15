@@ -1,0 +1,5 @@
+node_modules/
+# built by npm run build; attached to each release instead
+main.js
+# the plugin settings of whoever runs it
+data.json
